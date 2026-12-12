@@ -4,6 +4,7 @@ import type { ConfirmDialogConfig } from '../types';
 interface ConfirmModalProps {
   config: ConfirmDialogConfig | null;
   onClose: () => void;
+  onError?: (err: unknown) => void;
 }
 
 const VARIANT_CLASSES: Record<NonNullable<ConfirmDialogConfig['headerVariant']>, string> = {
@@ -20,7 +21,7 @@ const HEADER_CLASSES: Record<NonNullable<ConfirmDialogConfig['headerVariant']>, 
   rose: 'bg-rose-600 text-white',
 };
 
-export const ConfirmModal: React.FC<ConfirmModalProps> = ({ config, onClose }) => {
+export const ConfirmModal: React.FC<ConfirmModalProps> = ({ config, onClose, onError }) => {
   if (!config) return null;
 
   const variant = config.headerVariant ?? 'indigo';
@@ -66,7 +67,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ config, onClose }) =
               onClick={() => {
                 const cb = config.onConfirm;
                 onClose();
-                cb();
+                Promise.resolve(cb()).catch((err) => {
+                  if (onError) {
+                    onError(err);
+                  } else {
+                    console.error(err);
+                  }
+                });
               }}
               className={`min-h-[40px] py-2 px-4 rounded-lg font-semibold text-xs transition-colors whitespace-nowrap ${VARIANT_CLASSES[variant]}`}
             >

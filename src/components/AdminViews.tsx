@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Plus, Trash2, Upload } from 'lucide-react';
+import { Check, Download, Plus, Trash2, X } from 'lucide-react';
 import type {
-  AppState,
+  AccessRequest,
   LiveStockItem,
   ReportFilter,
+  Role,
   TransactionRecord,
-  UserAccount,
+  WarehouseMember,
 } from '../types';
 import { exportLiveStockCsv, exportReportsCsv } from '../utils/storage';
 
@@ -15,12 +16,9 @@ import { exportLiveStockCsv, exportReportsCsv } from '../utils/storage';
 interface AdminUploadsViewProps {
   locations: string[];
   arrivalCount: number;
-  appState: AppState;
   onImportLocationsText: (rawText: string, clearPaste?: () => void) => void;
   onImportArrivalText: (rawText: string, clearPaste?: () => void) => void;
   onClearArrivalReport: () => void;
-  onExportBackupJson: () => void;
-  onImportBackupJson: (file: File) => void;
 }
 
 export const AdminUploadsView: React.FC<AdminUploadsViewProps> = ({
@@ -29,8 +27,6 @@ export const AdminUploadsView: React.FC<AdminUploadsViewProps> = ({
   onImportLocationsText,
   onImportArrivalText,
   onClearArrivalReport,
-  onExportBackupJson,
-  onImportBackupJson,
 }) => {
   const [pasteLocations, setPasteLocations] = useState('');
   const [pasteArrival, setPasteArrival] = useState('');
@@ -53,7 +49,6 @@ export const AdminUploadsView: React.FC<AdminUploadsViewProps> = ({
   return (
     <section className="space-y-4 animate-pop">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Location Master Headerless CSV */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex items-center justify-between pb-2.5 border-b border-slate-200 dark:border-slate-800">
             <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">
@@ -88,7 +83,6 @@ export const AdminUploadsView: React.FC<AdminUploadsViewProps> = ({
           </button>
         </div>
 
-        {/* Arrival Report Headerless CSV */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex items-center justify-between pb-2.5 border-b border-slate-200 dark:border-slate-800">
             <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">
@@ -124,7 +118,6 @@ export const AdminUploadsView: React.FC<AdminUploadsViewProps> = ({
         </div>
       </div>
 
-      {/* Clear Only Arrival Transit Report */}
       <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-amber-300 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-3">
         <div>
           <span className="font-bold text-sm text-slate-900 dark:text-slate-100 block">
@@ -147,45 +140,6 @@ export const AdminUploadsView: React.FC<AdminUploadsViewProps> = ({
         </button>
       </div>
 
-      {/* Workspace Backup / Restore */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <span className="font-bold text-sm text-slate-900 dark:text-slate-100 block">
-            Workspace Backup
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Export or restore full warehouse state as JSON
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onExportBackupJson}
-            className="min-h-[38px] px-3.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export JSON</span>
-          </button>
-          <label className="min-h-[38px] px-3.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-            <Upload className="w-3.5 h-3.5" />
-            <span>Restore JSON</span>
-            <input
-              type="file"
-              accept=".json"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onImportBackupJson(file);
-                  e.target.value = '';
-                }
-              }}
-            />
-          </label>
-        </div>
-      </div>
-
-      {/* Uploaded Locations */}
       <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="font-semibold text-xs text-slate-600 dark:text-slate-400">
@@ -560,141 +514,174 @@ export const AdminLiveStockView: React.FC<AdminLiveStockViewProps> = ({
 };
 
 /* -------------------------------------------------------------------------- */
-/* 4. ADMIN USERS & PASSWORD                                                  */
+/* 4. ADMIN USERS & ACCESS REQUESTS                                           */
 /* -------------------------------------------------------------------------- */
 interface AdminUsersViewProps {
-  users: UserAccount[];
-  onCreateUser: (fullName: string, username: string, password: string, resetForm: () => void) => void;
-  onDeleteUser: (username: string) => void;
-  onChangeAdminPassword: (newPass: string, confirmPass: string, resetForm: () => void) => void;
+  currentUid: string;
+  members: WarehouseMember[];
+  accessRequests: AccessRequest[];
+  onApproveRequest: (req: AccessRequest, role: Role) => void;
+  onRejectRequest: (req: AccessRequest) => void;
+  onToggleRole: (member: WarehouseMember) => void;
+  onToggleActive: (member: WarehouseMember) => void;
+  onRemoveMember: (member: WarehouseMember) => void;
 }
 
 export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
-  users,
-  onCreateUser,
-  onDeleteUser,
-  onChangeAdminPassword,
+  currentUid,
+  members,
+  accessRequests,
+  onApproveRequest,
+  onRejectRequest,
+  onToggleRole,
+  onToggleActive,
+  onRemoveMember,
 }) => {
-  const [fullName, setFullName] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-
-  const [newAdminPass, setNewAdminPass] = useState('');
-  const [confirmAdminPass, setConfirmAdminPass] = useState('');
-
-  const handleUserSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onCreateUser(fullName.trim(), username.trim(), password.trim(), () => {
-      setFullName('');
-      setUsername('');
-      setPassword('');
-    });
-  };
-
-  const handlePassSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onChangeAdminPassword(newAdminPass.trim(), confirmAdminPass.trim(), () => {
-      setNewAdminPass('');
-      setConfirmAdminPass('');
-    });
-  };
+  const pendingRequests = useMemo(
+    () => accessRequests.filter((r) => r.status === 'pending'),
+    [accessRequests]
+  );
 
   return (
     <section className="space-y-4 animate-pop">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
-          <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">Create User</h2>
-          <form onSubmit={handleUserSubmit} className="space-y-2.5">
-            <input
-              type="text"
-              required
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Full Name"
-              className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-            />
-            <div className="grid grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="User ID"
-                className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-              />
-              <input
-                type="text"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password"
-                className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full min-h-[40px] py-2 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
-            >
-              Add User
-            </button>
-          </form>
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">
+            Pending Access Requests
+          </h2>
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {pendingRequests.length} pending
+          </span>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
-          <h2 className="font-bold text-sm text-slate-900 dark:text-slate-100">Admin Password</h2>
-          <form onSubmit={handlePassSubmit} className="space-y-2.5">
-            <input
-              type="password"
-              required
-              value={newAdminPass}
-              onChange={(e) => setNewAdminPass(e.target.value)}
-              placeholder="New Admin Password"
-              className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-amber-500 focus:outline-none"
-            />
-            <input
-              type="password"
-              required
-              value={confirmAdminPass}
-              onChange={(e) => setConfirmAdminPass(e.target.value)}
-              placeholder="Confirm Password"
-              className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-amber-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="w-full min-h-[40px] py-2 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
-            >
-              Update Password
-            </button>
-          </form>
-        </div>
-      </div>
-
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-        <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 mb-2">Users</h3>
-        {users.length === 0 ? (
-          <div className="py-4 text-center text-xs text-slate-400">No users created</div>
+        {pendingRequests.length === 0 ? (
+          <p className="text-xs text-slate-400 py-2">
+            No pending access requests. When a team member signs in with Google on another device and requests access, they will appear here live.
+          </p>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {users.map((u) => (
-              <div key={u.username} className="py-3 flex items-center justify-between gap-2">
+            {pendingRequests.map((req) => (
+              <div
+                key={req.uid}
+                className="py-3 flex flex-wrap items-center justify-between gap-3"
+              >
                 <div>
-                  <span className="font-semibold text-xs text-slate-900 dark:text-slate-100 block">
-                    {u.fullName}
-                  </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    User ID: <strong className="font-mono text-slate-700 dark:text-slate-200">{u.username}</strong>{' '}
-                    · Password: <span className="font-mono">{u.password}</span>
-                  </span>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {req.fullName}
+                  </div>
+                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    {req.email}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onDeleteUser(u.username)}
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 text-xs font-semibold hover:bg-rose-100 dark:hover:bg-rose-900/60"
-                >
-                  Remove
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onApproveRequest(req, 'user')}
+                    className="min-h-[34px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Approve User</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApproveRequest(req, 'admin')}
+                    className="min-h-[34px] px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    Approve Admin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRejectRequest(req)}
+                    className="min-h-[34px] px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Decline</span>
+                  </button>
+                </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
+            Authorized Warehouse Team
+          </h3>
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {members.length} member{members.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        {members.length === 0 ? (
+          <div className="py-4 text-center text-xs text-slate-400">No members yet</div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {members.map((m) => {
+              const isSelf = m.uid === currentUid;
+              return (
+                <div
+                  key={m.uid}
+                  className="py-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {m.fullName}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                        ·
+                      </span>
+                      <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+                        {m.role.toUpperCase()}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                        ·
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          m.active
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {m.active ? 'Active' : 'Suspended'}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                      {m.email} · ID: {m.operatorCode}
+                    </div>
+                  </div>
+
+                  {!isSelf && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleRole(m)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-indigo-500 whitespace-nowrap"
+                      >
+                        Make {m.role === 'admin' ? 'User' : 'Admin'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleActive(m)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-amber-500 whitespace-nowrap"
+                      >
+                        {m.active ? 'Suspend' : 'Activate'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveMember(m)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 text-xs font-semibold hover:bg-rose-100 dark:hover:bg-rose-900/60 whitespace-nowrap"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

@@ -1,0 +1,294 @@
+{
+  "entities": {
+    "WarehouseMember": {
+      "title": "WarehouseMember",
+      "description": "Authorized warehouse user or admin linked to a verified Google Auth account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Verified Google account email."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Operator or admin display name."
+        },
+        "operatorCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Short operator identifier shown in transaction logs."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"],
+          "description": "Access control role."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the member currently has access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["uid", "email", "fullName", "operatorCode", "role", "active", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Pending request from a signed-in user asking an admin for warehouse access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "fullName", "status", "createdAt"]
+    },
+    "WarehouseLocation": {
+      "title": "WarehouseLocation",
+      "description": "Master warehouse bin or rack location code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "createdByUid", "createdAt"]
+    },
+    "ArrivalBatch": {
+      "title": "ArrivalBatch",
+      "description": "Pending inbound arrival batch awaiting putaway into live stock.",
+      "type": "object",
+      "properties": {
+        "partNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "wdr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expireDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["partNumber", "description", "wdr", "expireDate", "quantity", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LiveStockBatch": {
+      "title": "LiveStockBatch",
+      "description": "Active warehouse inventory batch sorted by FEFO.",
+      "type": "object",
+      "properties": {
+        "partNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "wdr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expireDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["partNumber", "description", "wdr", "expireDate", "quantity", "location", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "TransactionRecord": {
+      "title": "TransactionRecord",
+      "description": "Audit log entry for inbound putaways and outbound picks.",
+      "type": "object",
+      "properties": {
+        "partNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "wdr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expireDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "type": {
+          "type": "string",
+          "enum": ["INBOUND", "OUTBOUND"]
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["partNumber", "description", "wdr", "expireDate", "quantity", "location", "type", "userId", "createdByUid", "timestamp", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/warehouse_members/{memberId}": {
+      "schema": { "$ref": "#/entities/WarehouseMember" },
+      "description": "Authorized warehouse staff and administrators."
+    },
+    "/access_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending access requests submitted by authenticated users."
+    },
+    "/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/WarehouseLocation" },
+      "description": "Warehouse bin and rack master locations."
+    },
+    "/arrival_transit/{arrivalId}": {
+      "schema": { "$ref": "#/entities/ArrivalBatch" },
+      "description": "Pending arrival transit batches awaiting inbound putaway."
+    },
+    "/live_stock/{stockId}": {
+      "schema": { "$ref": "#/entities/LiveStockBatch" },
+      "description": "Live inventory batches sorted FEFO."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/TransactionRecord" },
+      "description": "Inbound and outbound transaction audit ledger."
+    }
+  }
+}

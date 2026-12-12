@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -13,41 +13,65 @@ import {
   Users,
   Warehouse,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
 import type {
+  AccessRequest,
   AdminTab,
-  AppState,
   ArrivalItem,
   ConfirmDialogConfig,
   LiveStockItem,
   Role,
-  Session,
   ToastItem,
   TransactionRecord,
   UserTab,
+  WarehouseLocationDoc,
+  WarehouseMember,
 } from './types';
 import {
-  addOrMergeLiveStock,
-  applyStockAdjustmentForTransaction,
-  createId,
-  createTransactionRecord,
-  downloadTextFile,
-  getDefaultState,
   loadSavedTheme,
-  loadState,
   parseArrivalCSV,
   parseLiveStockCSV,
   parseLocationsCSV,
   persistTheme,
-  saveState,
 } from './utils/storage';
+import {
+  approveAccessRequest,
+  clearAllArrivalBatches,
+  deleteLiveStockFromFirestore,
+  ensureBootstrapAdminMember,
+  importArrivalBatchesToFirestore,
+  importLiveStockCsvToFirestore,
+  importLocationsToFirestore,
+  performInboundPutaway,
+  performOutboundPick,
+  rejectAccessRequest,
+  removeWarehouseMember,
+  resetAllOperationalData,
+  saveStockEntryToFirestore,
+  submitAccessRequest,
+  updateMemberRoleOrStatus,
+  updateOrRemoveTransactionWithStockSync,
+} from './utils/firestoreSync';
 import { LoginScreen } from './components/LoginScreen';
 import { ConfirmModal } from './components/ConfirmModal';
-import {
-  CreateAdminModal,
-  EditReportModal,
-  ResetPasswordModal,
-  StockEntryModal,
-} from './components/Modals';
+import { EditReportModal, StockEntryModal } from './components/Modals';
 import { UserInboundView, UserOutboundView, UserStockView } from './components/UserViews';
 import {
   AdminLiveStockView,
@@ -57,44 +81,52 @@ import {
 } from './components/AdminViews';
 
 export default function App() {
-  const [appState, setAppState] = useState<AppState>(() => loadState());
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadSavedTheme());
-  const [session, setSession] = useState<Session | null>(null);
+
+  // Firebase Auth & RBAC state
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [selfMember, setSelfMember] = useState<WarehouseMember | null>(null);
+  const [selfRequest, setSelfRequest] = useState<AccessRequest | null>(null);
+  const [memberChecked, setMemberChecked] = useState(false);
+
+  // Real-time synced Firestore collections
+  const [locationDocs, setLocationDocs] = useState<WarehouseLocationDoc[]>([]);
+  const [arrivalTransit, setArrivalTransit] = useState<ArrivalItem[]>([]);
+  const [liveStock, setLiveStock] = useState<LiveStockItem[]>([]);
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [members, setMembers] = useState<WarehouseMember[]>([]);
+  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
+
+  // Workspace navigation state
+  const [adminViewMode, setAdminViewMode] = useState<'admin' | 'user'>('admin');
   const [activeUserTab, setActiveUserTab] = useState<UserTab>('stock');
   const [activeAdminTab, setActiveAdminTab] = useState<AdminTab>('uploads');
-
   const [selectedStockLocation, setSelectedStockLocation] = useState<string>('ALL');
 
-  // Modals
+  // Modals & Toasts
   const [confirmConfig, setConfirmConfig] = useState<ConfirmDialogConfig | null>(null);
-  const [createAdminOpen, setCreateAdminOpen] = useState(false);
-  const [initialAdminId, setInitialAdminId] = useState('');
-  const [resetModalOpen, setResetModalOpen] = useState(false);
-
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [stockModalPresetLoc, setStockModalPresetLoc] = useState('');
   const [editingStockItem, setEditingStockItem] = useState<LiveStockItem | null>(null);
-
   const [editingReportTx, setEditingReportTx] = useState<TransactionRecord | null>(null);
-
-  // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [asyncError, setAsyncError] = useState<unknown>(null);
+
+  if (asyncError) {
+    throw asyncError;
+  }
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     persistTheme(theme);
   }, [theme]);
 
-  const updateAndPersist = useCallback((updater: (prev: AppState) => AppState) => {
-    setAppState((prev) => {
-      const next = updater(prev);
-      saveState(next);
-      return next;
-    });
-  }, []);
-
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    const id = createId('toast');
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev, { id, message, type }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -106,101 +138,300 @@ export default function App() {
   };
 
   /* ------------------------------------------------------------------------ */
-  /* AUTHENTICATION                                                           */
+  /* 1. AUTHENTICATION & MEMBERSHIP SUBSCRIPTION                              */
   /* ------------------------------------------------------------------------ */
-  const handleLoginSubmit = (role: Role, idVal: string, pass: string): boolean => {
-    if (role === 'admin') {
-      if (!appState.adminAccount) {
-        setSession({
-          role: 'admin',
-          userId: idVal || 'admin',
-          fullName: idVal || 'Admin',
-        });
-        setActiveAdminTab('uploads');
-        setInitialAdminId(idVal);
-        setCreateAdminOpen(true);
-        return true;
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      setAuthError(null);
+      if (!user) {
+        setSelfMember(null);
+        setSelfRequest(null);
+        setMemberChecked(false);
+        setLocationDocs([]);
+        setArrivalTransit([]);
+        setLiveStock([]);
+        setTransactions([]);
+        setMembers([]);
+        setAccessRequests([]);
       }
-
-      if (
-        idVal.toLowerCase() === appState.adminAccount.username.toLowerCase() &&
-        pass === appState.adminAccount.password
-      ) {
-        setSession({
-          role: 'admin',
-          userId: appState.adminAccount.username,
-          fullName: appState.adminAccount.fullName || appState.adminAccount.username,
-        });
-        setActiveAdminTab('uploads');
-        return true;
-      }
-      return false;
-    }
-
-    const foundUser = appState.users.find(
-      (u) => u.username.toLowerCase() === idVal.toLowerCase() && u.password === pass
-    );
-    if (foundUser) {
-      setSession({
-        role: 'user',
-        userId: foundUser.username,
-        fullName: foundUser.fullName,
-      });
-      setActiveUserTab('stock');
-      return true;
-    }
-    return false;
-  };
-
-  const handleSaveAdminSetup = (adminId: string, fullName: string, password: string) => {
-    updateAndPersist((prev) => ({
-      ...prev,
-      adminAccount: { username: adminId, fullName, password },
-      adminPassword: password,
-    }));
-    setSession({ role: 'admin', userId: adminId, fullName });
-    setCreateAdminOpen(false);
-    showToast('Admin created');
-  };
-
-  const handleLogout = () => {
-    setSession(null);
-    setCreateAdminOpen(false);
-  };
-
-  /* ------------------------------------------------------------------------ */
-  /* RESET DATA                                                               */
-  /* ------------------------------------------------------------------------ */
-  const handleResetVerified = () => {
-    setConfirmConfig({
-      title: 'Confirm Reset Data',
-      headerVariant: 'rose',
-      message: 'Clear all locations, arrival items, live stock, and transaction history?',
-      details: [
-        ['Locations', appState.locations.length],
-        ['Arrival Lines', appState.arrivalTransit.length],
-        ['Live Stock Rows', appState.liveStock.length],
-        ['Transactions', appState.transactions.length],
-      ],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...getDefaultState(),
-          adminAccount: prev.adminAccount,
-          users: prev.users,
-          adminPassword: prev.adminPassword,
-        }));
-        setSelectedStockLocation('ALL');
-        showToast('All operational data cleared');
-      },
     });
+    return unsub;
+  }, []);
+
+  const uid = firebaseUser?.uid ?? null;
+  const userEmail = firebaseUser?.email ?? '';
+  const userEmailVerified = Boolean(firebaseUser?.emailVerified);
+  const userDisplayName = firebaseUser?.displayName || userEmail.split('@')[0] || 'User';
+
+  const isBootstrapAdmin =
+    Boolean(uid) &&
+    userEmailVerified &&
+    userEmail.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    const memberRef = doc(db, 'warehouse_members', uid);
+    const unsubMember = onSnapshot(
+      memberRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as WarehouseMember;
+          setSelfMember(data);
+        } else {
+          setSelfMember(null);
+          if (isBootstrapAdmin) {
+            void ensureBootstrapAdminMember({
+              uid,
+              email: userEmail,
+              fullName: userDisplayName,
+            });
+          }
+        }
+        setMemberChecked(true);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `warehouse_members/${uid}`);
+      }
+    );
+
+    const reqRef = doc(db, 'access_requests', uid);
+    const unsubReq = onSnapshot(
+      reqRef,
+      (snap) => {
+        if (snap.exists()) {
+          setSelfRequest(snap.data() as AccessRequest);
+        } else {
+          setSelfRequest(null);
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `access_requests/${uid}`);
+      }
+    );
+
+    return () => {
+      unsubMember();
+      unsubReq();
+    };
+  }, [authReady, uid, isBootstrapAdmin, userEmail, userDisplayName]);
+
+  const effectiveRole: Role | null = useMemo(() => {
+    if (!uid) return null;
+    if (isBootstrapAdmin) return selfMember?.role ?? 'admin';
+    if (selfMember && selfMember.active) return selfMember.role;
+    return null;
+  }, [uid, isBootstrapAdmin, selfMember]);
+
+  const isAuthorized = Boolean(effectiveRole);
+  const operatorId =
+    selfMember?.operatorCode || userEmail.split('@')[0]?.toUpperCase() || 'OPERATOR';
+
+  /* ------------------------------------------------------------------------ */
+  /* 2. REAL-TIME FIRESTORE SYNC LISTENERS                                    */
+  /* ------------------------------------------------------------------------ */
+  useEffect(() => {
+    if (!authReady || !uid || !isAuthorized) return;
+
+    const unsubLocations = onSnapshot(
+      query(collection(db, 'locations'), limit(500)),
+      (snap) => {
+        const docs: WarehouseLocationDoc[] = snap.docs
+          .map((d) => ({
+            id: d.id,
+            code: String(d.data().code || ''),
+          }))
+          .filter((d) => Boolean(d.code))
+          .sort((a, b) => a.code.localeCompare(b.code));
+        setLocationDocs(docs);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'locations')
+    );
+
+    const unsubArrival = onSnapshot(
+      query(collection(db, 'arrival_transit'), limit(500)),
+      (snap) => {
+        const docs: ArrivalItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            partNumber: String(data.partNumber || ''),
+            description: String(data.description || ''),
+            wdr: String(data.wdr || ''),
+            expireDate: String(data.expireDate || ''),
+            quantity: Number(data.quantity || 0),
+            createdByUid: data.createdByUid ? String(data.createdByUid) : undefined,
+          };
+        });
+        setArrivalTransit(docs);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'arrival_transit')
+    );
+
+    const unsubStock = onSnapshot(
+      query(collection(db, 'live_stock'), limit(500)),
+      (snap) => {
+        const docs: LiveStockItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            partNumber: String(data.partNumber || ''),
+            description: String(data.description || ''),
+            wdr: String(data.wdr || ''),
+            expireDate: String(data.expireDate || ''),
+            quantity: Number(data.quantity || 0),
+            location: String(data.location || ''),
+            updatedByUid: data.updatedByUid ? String(data.updatedByUid) : undefined,
+          };
+        });
+        setLiveStock(docs);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'live_stock')
+    );
+
+    const unsubTx = onSnapshot(
+      query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(300)),
+      (snap) => {
+        const docs: TransactionRecord[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            partNumber: String(data.partNumber || ''),
+            description: String(data.description || ''),
+            wdr: String(data.wdr || ''),
+            expireDate: String(data.expireDate || ''),
+            quantity: Number(data.quantity || 0),
+            location: String(data.location || ''),
+            type: data.type === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+            userId: String(data.userId || ''),
+            createdByUid: data.createdByUid ? String(data.createdByUid) : undefined,
+            timestamp: String(data.timestamp || ''),
+          };
+        });
+        setTransactions(docs);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'transactions')
+    );
+
+    return () => {
+      unsubLocations();
+      unsubArrival();
+      unsubStock();
+      unsubTx();
+    };
+  }, [authReady, uid, isAuthorized]);
+
+  useEffect(() => {
+    if (!authReady || !uid || effectiveRole !== 'admin') return;
+
+    const unsubMembers = onSnapshot(
+      query(collection(db, 'warehouse_members'), limit(200)),
+      (snap) => {
+        const docs: WarehouseMember[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            uid: String(data.uid || d.id),
+            email: String(data.email || ''),
+            fullName: String(data.fullName || ''),
+            operatorCode: String(data.operatorCode || ''),
+            role: data.role === 'admin' ? 'admin' : 'user',
+            active: Boolean(data.active),
+          };
+        });
+        setMembers(docs);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'warehouse_members')
+    );
+
+    const unsubRequests = onSnapshot(
+      query(collection(db, 'access_requests'), limit(100)),
+      (snap) => {
+        const docs: AccessRequest[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            uid: String(data.uid || d.id),
+            email: String(data.email || ''),
+            fullName: String(data.fullName || ''),
+            status:
+              data.status === 'approved'
+                ? 'approved'
+                : data.status === 'rejected'
+                ? 'rejected'
+                : 'pending',
+          };
+        });
+        setAccessRequests(docs);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'access_requests')
+    );
+
+    return () => {
+      unsubMembers();
+      unsubRequests();
+    };
+  }, [authReady, uid, effectiveRole]);
+
+  const locationCodes = useMemo(
+    () => locationDocs.map((l) => l.code),
+    [locationDocs]
+  );
+
+  const pendingRequestCount = useMemo(
+    () => accessRequests.filter((r) => r.status === 'pending').length,
+    [accessRequests]
+  );
+
+  /* ------------------------------------------------------------------------ */
+  /* 3. AUTH HANDLERS                                                         */
+  /* ------------------------------------------------------------------------ */
+  const handleGoogleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        setAuthError(
+          `Domain "${window.location.hostname}" is not authorized in Firebase Auth yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (!msg.includes('auth/popup-closed-by-user')) {
+        setAuthError(msg);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleRequestAccess = async () => {
+    if (!firebaseUser || !firebaseUser.email) return;
+    try {
+      await submitAccessRequest({
+        uid: firebaseUser.uid,
+        email: firebaseUser.email,
+        fullName: firebaseUser.displayName || firebaseUser.email,
+      });
+      showToast('Access request sent to Admin');
+    } catch {
+      showToast('Could not send access request', 'error');
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOutUser();
+    setSelectedStockLocation('ALL');
   };
 
   /* ------------------------------------------------------------------------ */
-  /* STOCK ENTRY (ADD / EDIT)                                                 */
+  /* 4. WAREHOUSE ACTIONS                                                     */
   /* ------------------------------------------------------------------------ */
   const openAddStockModal = (presetLoc = '') => {
     setEditingStockItem(null);
-    setStockModalPresetLoc(presetLoc || (selectedStockLocation !== 'ALL' ? selectedStockLocation : ''));
+    setStockModalPresetLoc(
+      presetLoc || (selectedStockLocation !== 'ALL' ? selectedStockLocation : '')
+    );
     setStockModalOpen(true);
   };
 
@@ -219,13 +450,14 @@ export default function App() {
     quantity: number;
     location: string;
   }) => {
-    if (!session) return;
     const isEdit = Boolean(data.editId);
 
     setConfirmConfig({
       title: isEdit ? 'Confirm Stock Edit' : 'Confirm Add New Product',
       headerVariant: 'indigo',
-      message: isEdit ? 'Save changes to this Live Stock item?' : 'Add this product to Live Stock?',
+      message: isEdit
+        ? 'Save changes to this Live Stock item?'
+        : 'Add this product to Live Stock?',
       details: [
         ['Location', data.location],
         ['Part No', data.partNumber],
@@ -233,70 +465,23 @@ export default function App() {
         ['WDR', data.wdr],
         ['Expire Date', data.expireDate],
         ['Quantity', data.quantity],
-        ['User ID', session.userId],
+        ['User ID', operatorId],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => {
-          const nextLocations = prev.locations.includes(data.location)
-            ? prev.locations
-            : [...prev.locations, data.location].sort();
-
-          if (isEdit && data.editId) {
-            return {
-              ...prev,
-              locations: nextLocations,
-              liveStock: prev.liveStock.map((s) =>
-                s.id === data.editId
-                  ? {
-                      id: data.editId,
-                      partNumber: data.partNumber,
-                      description: data.description,
-                      wdr: data.wdr,
-                      expireDate: data.expireDate,
-                      quantity: data.quantity,
-                      location: data.location,
-                    }
-                  : s
-              ),
-            };
-          }
-
-          const nextStock = addOrMergeLiveStock(prev.liveStock, {
-            partNumber: data.partNumber,
-            description: data.description,
-            wdr: data.wdr,
-            expireDate: data.expireDate,
-            quantity: data.quantity,
-            location: data.location,
-          });
-          const tx = createTransactionRecord({
-            partNumber: data.partNumber,
-            description: data.description,
-            wdr: data.wdr,
-            expireDate: data.expireDate,
-            quantity: data.quantity,
-            location: data.location,
-            type: 'INBOUND',
-            userId: session.userId,
-          });
-
-          return {
-            ...prev,
-            locations: nextLocations,
-            liveStock: nextStock,
-            transactions: [tx, ...prev.transactions],
-          };
+      onConfirm: async () => {
+        await saveStockEntryToFirestore({
+          ...data,
+          userId: operatorId,
+          existingLocations: locationCodes,
+          existingStock: liveStock,
         });
-
         setStockModalOpen(false);
-        showToast(isEdit ? 'Live Stock updated' : `Added ${data.quantity} to ${data.location}`);
+        showToast(
+          isEdit ? 'Live Stock updated' : `Added ${data.quantity} to ${data.location}`
+        );
       },
     });
   };
 
-  /* ------------------------------------------------------------------------ */
-  /* USER INBOUND & OUTBOUND                                                  */
-  /* ------------------------------------------------------------------------ */
   const handleRequestInbound = (params: {
     batch: ArrivalItem;
     editedWdr: string;
@@ -304,9 +489,7 @@ export default function App() {
     qty: number;
     toLocation: string;
   }) => {
-    if (!session) return;
     const { batch, editedWdr, editedExpire, qty, toLocation } = params;
-
     if (
       !editedWdr ||
       !editedExpire ||
@@ -330,45 +513,18 @@ export default function App() {
         ['Expire Date', editedExpire],
         ['Quantity', qty],
         ['Location', toLocation],
-        ['User ID', session.userId],
+        ['User ID', operatorId],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => {
-          const nextLocations = prev.locations.includes(toLocation)
-            ? prev.locations
-            : [...prev.locations, toLocation].sort();
-
-          const nextArrival = prev.arrivalTransit
-            .map((b) => (b.id === batch.id ? { ...b, quantity: b.quantity - qty } : b))
-            .filter((b) => b.quantity > 0);
-
-          const nextStock = addOrMergeLiveStock(prev.liveStock, {
-            partNumber: batch.partNumber,
-            description: batch.description,
-            wdr: editedWdr,
-            expireDate: editedExpire,
-            quantity: qty,
-            location: toLocation,
-          });
-
-          const tx = createTransactionRecord({
-            partNumber: batch.partNumber,
-            description: batch.description,
-            wdr: editedWdr,
-            expireDate: editedExpire,
-            quantity: qty,
-            location: toLocation,
-            type: 'INBOUND',
-            userId: session.userId,
-          });
-
-          return {
-            ...prev,
-            locations: nextLocations,
-            arrivalTransit: nextArrival,
-            liveStock: nextStock,
-            transactions: [tx, ...prev.transactions],
-          };
+      onConfirm: async () => {
+        await performInboundPutaway({
+          batchItem: batch,
+          editedWdr,
+          editedExpire,
+          qty,
+          toLocation,
+          userId: operatorId,
+          existingLocations: locationCodes,
+          existingStock: liveStock,
         });
         showToast(`Inbound ${qty} -> ${toLocation}`);
       },
@@ -376,7 +532,6 @@ export default function App() {
   };
 
   const handleRequestOutbound = (stockItem: LiveStockItem, qty: number) => {
-    if (!session) return;
     if (Number.isNaN(qty) || qty <= 0 || qty > stockItem.quantity) {
       showToast('Enter valid outgoing quantity', 'error');
       return;
@@ -393,41 +548,21 @@ export default function App() {
         ['WDR', stockItem.wdr],
         ['Expire Date', stockItem.expireDate],
         ['Out Qty', qty],
-        ['User ID', session.userId],
+        ['User ID', operatorId],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => {
-          const nextStock = prev.liveStock
-            .map((s) => (s.id === stockItem.id ? { ...s, quantity: s.quantity - qty } : s))
-            .filter((s) => s.quantity > 0);
-
-          const tx = createTransactionRecord({
-            partNumber: stockItem.partNumber,
-            description: stockItem.description,
-            wdr: stockItem.wdr,
-            expireDate: stockItem.expireDate,
-            quantity: qty,
-            location: stockItem.location,
-            type: 'OUTBOUND',
-            userId: session.userId,
-          });
-
-          return {
-            ...prev,
-            liveStock: nextStock,
-            transactions: [tx, ...prev.transactions],
-          };
+      onConfirm: async () => {
+        await performOutboundPick({
+          stockItem,
+          qty,
+          userId: operatorId,
         });
         showToast(`Outbound ${qty} from ${stockItem.location}`);
       },
     });
   };
 
-  /* ------------------------------------------------------------------------ */
-  /* ADMIN ACTIONS                                                            */
-  /* ------------------------------------------------------------------------ */
   const handleImportLocations = (rawText: string, clearPaste?: () => void) => {
-    const uniqueNew = parseLocationsCSV(rawText, appState.locations);
+    const uniqueNew = parseLocationsCSV(rawText, locationCodes);
     if (uniqueNew.length === 0) {
       showToast('No new locations found', 'error');
       return;
@@ -438,11 +573,8 @@ export default function App() {
       headerVariant: 'emerald',
       message: 'Add these locations to Location Master?',
       details: [['New Locations', uniqueNew.length]],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          locations: Array.from(new Set([...prev.locations, ...uniqueNew])).sort(),
-        }));
+      onConfirm: async () => {
+        await importLocationsToFirestore(uniqueNew);
         clearPaste?.();
         showToast(`Added ${uniqueNew.length} locations`);
       },
@@ -464,11 +596,8 @@ export default function App() {
         ['Lines', parsedItems.length],
         ['Total Qty', parsedItems.reduce((a, b) => a + b.quantity, 0)],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          arrivalTransit: [...prev.arrivalTransit, ...parsedItems],
-        }));
+      onConfirm: async () => {
+        await importArrivalBatchesToFirestore(parsedItems);
         clearPaste?.();
         showToast(`Uploaded ${parsedItems.length} arrival lines`);
       },
@@ -480,56 +609,12 @@ export default function App() {
       title: 'Clear Arrival Report',
       headerVariant: 'amber',
       message: 'Clear pending Arrival transit list only? Live Stock and Reports will be kept.',
-      details: [['Pending Arrival Lines', appState.arrivalTransit.length]],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({ ...prev, arrivalTransit: [] }));
+      details: [['Pending Arrival Lines', arrivalTransit.length]],
+      onConfirm: async () => {
+        await clearAllArrivalBatches(arrivalTransit);
         showToast('Arrival transit cleared');
       },
     });
-  };
-
-  const handleExportBackupJson = () => {
-    downloadTextFile(
-      `bulk-handling-backup-${new Date().toISOString().slice(0, 10)}.json`,
-      JSON.stringify(appState, null, 2),
-      'application/json'
-    );
-    showToast('Backup JSON exported');
-  };
-
-  const handleImportBackupJson = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const raw = typeof ev.target?.result === 'string' ? ev.target.result : '';
-        const parsed = JSON.parse(raw) as Partial<AppState>;
-        if (!Array.isArray(parsed.locations) || !Array.isArray(parsed.liveStock)) {
-          showToast('Invalid backup JSON file', 'error');
-          return;
-        }
-        setConfirmConfig({
-          title: 'Restore Workspace Backup',
-          headerVariant: 'amber',
-          message: 'Replace current warehouse data with this backup file?',
-          details: [
-            ['Locations', parsed.locations.length],
-            ['Arrival Lines', Array.isArray(parsed.arrivalTransit) ? parsed.arrivalTransit.length : 0],
-            ['Live Stock Rows', parsed.liveStock.length],
-            ['Transactions', Array.isArray(parsed.transactions) ? parsed.transactions.length : 0],
-          ],
-          onConfirm: () => {
-            updateAndPersist(() => ({
-              ...getDefaultState(),
-              ...parsed,
-            }));
-            showToast('Backup restored');
-          },
-        });
-      } catch {
-        showToast('Failed to read backup JSON', 'error');
-      }
-    };
-    reader.readAsText(file);
   };
 
   const handleSaveReportEdit = (updated: {
@@ -541,7 +626,7 @@ export default function App() {
     quantity: number;
     location: string;
   }) => {
-    const tx = appState.transactions.find((t) => t.id === updated.id);
+    const tx = transactions.find((t) => t.id === updated.id);
     if (!tx) return;
 
     setConfirmConfig({
@@ -556,42 +641,13 @@ export default function App() {
         ['Quantity', updated.quantity],
         ['Location', updated.location],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => {
-          const currentTx = prev.transactions.find((t) => t.id === updated.id);
-          if (!currentTx) return prev;
-          const nextLocations = prev.locations.includes(updated.location)
-            ? prev.locations
-            : [...prev.locations, updated.location].sort();
-          const nextStock = applyStockAdjustmentForTransaction(
-            prev.liveStock,
-            currentTx,
-            updated.partNumber,
-            updated.wdr,
-            updated.expireDate,
-            updated.location,
-            updated.quantity,
-            false
-          );
-          const nextTxList = prev.transactions.map((t) =>
-            t.id === updated.id
-              ? {
-                  ...t,
-                  partNumber: updated.partNumber,
-                  wdr: updated.wdr,
-                  description: updated.description,
-                  expireDate: updated.expireDate,
-                  quantity: updated.quantity,
-                  location: updated.location,
-                }
-              : t
-          );
-          return {
-            ...prev,
-            locations: nextLocations,
-            liveStock: nextStock,
-            transactions: nextTxList,
-          };
+      onConfirm: async () => {
+        await updateOrRemoveTransactionWithStockSync({
+          tx,
+          isRemoval: false,
+          updatedFields: updated,
+          existingLocations: locationCodes,
+          existingStock: liveStock,
         });
         setEditingReportTx(null);
         showToast('Report updated');
@@ -612,21 +668,13 @@ export default function App() {
         ['Location', tx.location],
         ['User ID', tx.userId],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          liveStock: applyStockAdjustmentForTransaction(
-            prev.liveStock,
-            tx,
-            tx.partNumber,
-            tx.wdr,
-            tx.expireDate,
-            tx.location,
-            tx.quantity,
-            true
-          ),
-          transactions: prev.transactions.filter((t) => t.id !== tx.id),
-        }));
+      onConfirm: async () => {
+        await updateOrRemoveTransactionWithStockSync({
+          tx,
+          isRemoval: true,
+          existingLocations: locationCodes,
+          existingStock: liveStock,
+        });
         showToast('Transaction removed');
       },
     });
@@ -647,34 +695,12 @@ export default function App() {
         ['Rows', parsedLines.length],
         ['Total Qty', parsedLines.reduce((a, b) => a + b.quantity, 0)],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => {
-          let nextLocations = [...prev.locations];
-          let nextStock = [...prev.liveStock];
-          const newTx: TransactionRecord[] = [];
-
-          parsedLines.forEach((row) => {
-            if (!nextLocations.includes(row.location)) {
-              nextLocations.push(row.location);
-            }
-            nextStock = addOrMergeLiveStock(nextStock, row);
-            newTx.unshift(
-              createTransactionRecord({
-                ...row,
-                type: 'INBOUND',
-                userId: session?.userId || 'admin',
-              })
-            );
-          });
-
-          nextLocations = Array.from(new Set(nextLocations)).sort();
-
-          return {
-            ...prev,
-            locations: nextLocations,
-            liveStock: nextStock,
-            transactions: [...newTx, ...prev.transactions],
-          };
+      onConfirm: async () => {
+        await importLiveStockCsvToFirestore({
+          rows: parsedLines,
+          userId: operatorId,
+          existingLocations: locationCodes,
+          existingStock: liveStock,
         });
         clearPaste?.();
         showToast(`Imported ${parsedLines.length} stock rows`);
@@ -693,119 +719,72 @@ export default function App() {
         ['WDR', item.wdr],
         ['Quantity', item.quantity],
       ],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          liveStock: prev.liveStock.filter((s) => s.id !== item.id),
-        }));
+      onConfirm: async () => {
+        await deleteLiveStockFromFirestore(item.id);
         showToast('Stock item removed');
       },
     });
   };
 
-  const handleCreateUser = (
-    fullName: string,
-    username: string,
-    password: string,
-    resetForm: () => void
-  ) => {
-    if (!fullName || !username || !password) return;
-    if (
-      (appState.adminAccount &&
-        username.toLowerCase() === appState.adminAccount.username.toLowerCase()) ||
-      appState.users.some((u) => u.username.toLowerCase() === username.toLowerCase())
-    ) {
-      showToast('User ID already exists', 'error');
-      return;
-    }
-
+  const handleResetAllData = () => {
     setConfirmConfig({
-      title: 'Confirm Create User',
-      headerVariant: 'indigo',
-      message: 'Create this user account?',
-      details: [
-        ['Full Name', fullName],
-        ['User ID', username],
-      ],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          users: [...prev.users, { username, password, fullName }],
-        }));
-        resetForm();
-        showToast('User created');
-      },
-    });
-  };
-
-  const handleDeleteUser = (username: string) => {
-    setConfirmConfig({
-      title: 'Remove User',
+      title: 'Confirm Reset Operational Data',
       headerVariant: 'rose',
-      message: 'Delete this user account?',
-      details: [['User ID', username]],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          users: prev.users.filter((u) => u.username !== username),
-        }));
-        showToast('User removed');
+      message:
+        'Clear all synced locations, arrival items, live stock, and transaction history across all devices?',
+      details: [
+        ['Locations', locationDocs.length],
+        ['Arrival Lines', arrivalTransit.length],
+        ['Live Stock Rows', liveStock.length],
+        ['Transactions', transactions.length],
+      ],
+      onConfirm: async () => {
+        await resetAllOperationalData({
+          locations: locationDocs,
+          arrivalTransit,
+          liveStock,
+          transactions,
+        });
+        setSelectedStockLocation('ALL');
+        showToast('All operational data cleared');
       },
     });
   };
 
-  const handleChangeAdminPassword = (
-    newPass: string,
-    confirmPass: string,
-    resetForm: () => void
-  ) => {
-    if (!newPass || newPass !== confirmPass) {
-      showToast('Passwords do not match', 'error');
-      return;
-    }
-
-    setConfirmConfig({
-      title: 'Update Admin Password',
-      headerVariant: 'amber',
-      message: 'Change Admin password?',
-      details: [['Admin ID', appState.adminAccount ? appState.adminAccount.username : 'admin']],
-      onConfirm: () => {
-        updateAndPersist((prev) => ({
-          ...prev,
-          adminAccount: prev.adminAccount
-            ? { ...prev.adminAccount, password: newPass }
-            : null,
-          adminPassword: newPass,
-        }));
-        resetForm();
-        showToast('Admin password updated');
-      },
-    });
-  };
-
-  const expectedResetPassword =
-    appState.adminAccount?.password || appState.adminPassword || '1234';
-
   /* ------------------------------------------------------------------------ */
-  /* RENDER                                                                   */
+  /* 5. RENDER GATES                                                          */
   /* ------------------------------------------------------------------------ */
-  if (!session) {
+  if (!authReady || (firebaseUser && !memberChecked && !isBootstrapAdmin)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 text-xs font-semibold">
+        Connecting to warehouse sync...
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !isAuthorized) {
     return (
       <>
         <LoginScreen
-          hasAdminAccount={Boolean(appState.adminAccount)}
           theme={theme}
           onToggleTheme={toggleTheme}
-          onLoginSubmit={handleLoginSubmit}
+          firebaseUser={firebaseUser}
+          accessRequest={selfRequest}
+          authLoading={authLoading}
+          authError={authError}
+          onGoogleSignIn={handleGoogleSignIn}
+          onRequestAccess={handleRequestAccess}
+          onSignOut={handleLogout}
         />
         <ToastStack toasts={toasts} />
       </>
     );
   }
 
+  const showAdminTabs = effectiveRole === 'admin' && adminViewMode === 'admin';
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
-      {/* Sticky Top Bar */}
       <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
           {/* Zone 1: Brand Wordmark */}
@@ -819,9 +798,9 @@ export default function App() {
           </div>
 
           {/* Zone 2: Desktop Navigation Tabs */}
-          {session.role === 'user' ? (
+          {!showAdminTabs ? (
             <nav
-              aria-label="User navigation"
+              aria-label="Operator navigation"
               className="hidden md:flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-lg border border-slate-200 dark:border-slate-800"
             >
               <button
@@ -848,7 +827,7 @@ export default function App() {
                 <ArrowDownToLine className="w-3.5 h-3.5" />
                 <span>Inbound</span>
                 <span className="font-mono tabular-nums text-[11px] opacity-85">
-                  ({appState.arrivalTransit.length})
+                  ({arrivalTransit.length})
                 </span>
               </button>
               <button
@@ -915,19 +894,26 @@ export default function App() {
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>Users</span>
+                <span>
+                  Users{pendingRequestCount > 0 ? ` (${pendingRequestCount})` : ''}
+                </span>
               </button>
             </nav>
           )}
 
-          {/* Zone 3: Session Info & Utilities */}
+          {/* Zone 3: Utilities */}
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden lg:inline text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              {session.role === 'admin' ? 'Admin' : 'User'} ·{' '}
-              <strong className="font-mono text-slate-800 dark:text-slate-200">
-                {session.userId}
-              </strong>
-            </span>
+            {effectiveRole === 'admin' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setAdminViewMode((prev) => (prev === 'admin' ? 'user' : 'admin'))
+                }
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-500 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+              >
+                {adminViewMode === 'admin' ? 'Operator View' : 'Admin View'}
+              </button>
+            )}
 
             <button
               type="button"
@@ -943,15 +929,17 @@ export default function App() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setResetModalOpen(true)}
-              title="Reset Data"
-              aria-label="Reset Data"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-500 transition-colors"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
+            {effectiveRole === 'admin' && (
+              <button
+                type="button"
+                onClick={handleResetAllData}
+                title="Reset Operational Data"
+                aria-label="Reset Operational Data"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-500 transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -959,14 +947,14 @@ export default function App() {
               className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-rose-500 text-xs font-semibold text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Logout</span>
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>
 
         {/* Mobile Compact Tab Bar */}
         <div className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70">
-          {session.role === 'user' ? (
+          {!showAdminTabs ? (
             <div className="max-w-6xl mx-auto px-3 py-1.5 grid grid-cols-3 gap-1.5">
               <button
                 type="button"
@@ -990,7 +978,7 @@ export default function App() {
                 }`}
               >
                 <ArrowDownToLine className="w-3.5 h-3.5" />
-                <span>Inbound ({appState.arrivalTransit.length})</span>
+                <span>Inbound ({arrivalTransit.length})</span>
               </button>
               <button
                 type="button"
@@ -1012,7 +1000,10 @@ export default function App() {
                   ['uploads', 'Uploads'],
                   ['reports', 'Reports'],
                   ['adminstock', 'Stock'],
-                  ['users', 'Users'],
+                  [
+                    'users',
+                    pendingRequestCount > 0 ? `Users (${pendingRequestCount})` : 'Users',
+                  ],
                 ] as Array<[AdminTab, string]>
               ).map(([tabKey, label]) => (
                 <button
@@ -1033,14 +1024,13 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-5 pb-20">
-        {session.role === 'user' && (
+        {!showAdminTabs ? (
           <>
             {activeUserTab === 'stock' && (
               <UserStockView
-                locations={appState.locations}
-                liveStock={appState.liveStock}
+                locations={locationCodes}
+                liveStock={liveStock}
                 selectedLocation={selectedStockLocation}
                 onSelectLocation={setSelectedStockLocation}
                 onOpenAddStock={(preset) => openAddStockModal(preset)}
@@ -1048,44 +1038,39 @@ export default function App() {
             )}
             {activeUserTab === 'inbound' && (
               <UserInboundView
-                arrivalTransit={appState.arrivalTransit}
-                locations={appState.locations}
+                arrivalTransit={arrivalTransit}
+                locations={locationCodes}
                 onRequestInbound={handleRequestInbound}
               />
             )}
             {activeUserTab === 'outbound' && (
               <UserOutboundView
-                liveStock={appState.liveStock}
+                liveStock={liveStock}
                 onRequestOutbound={handleRequestOutbound}
               />
             )}
           </>
-        )}
-
-        {session.role === 'admin' && (
+        ) : (
           <>
             {activeAdminTab === 'uploads' && (
               <AdminUploadsView
-                locations={appState.locations}
-                arrivalCount={appState.arrivalTransit.length}
-                appState={appState}
+                locations={locationCodes}
+                arrivalCount={arrivalTransit.length}
                 onImportLocationsText={handleImportLocations}
                 onImportArrivalText={handleImportArrival}
                 onClearArrivalReport={handleClearArrivalReport}
-                onExportBackupJson={handleExportBackupJson}
-                onImportBackupJson={handleImportBackupJson}
               />
             )}
             {activeAdminTab === 'reports' && (
               <AdminReportsView
-                transactions={appState.transactions}
+                transactions={transactions}
                 onEditTransaction={(tx) => setEditingReportTx(tx)}
                 onRemoveTransaction={handleRemoveReportRecord}
               />
             )}
             {activeAdminTab === 'adminstock' && (
               <AdminLiveStockView
-                liveStock={appState.liveStock}
+                liveStock={liveStock}
                 onImportLiveStockText={handleImportLiveStock}
                 onAddStock={() => openAddStockModal('')}
                 onEditStock={openEditStockModal}
@@ -1094,40 +1079,92 @@ export default function App() {
             )}
             {activeAdminTab === 'users' && (
               <AdminUsersView
-                users={appState.users}
-                onCreateUser={handleCreateUser}
-                onDeleteUser={handleDeleteUser}
-                onChangeAdminPassword={handleChangeAdminPassword}
+                currentUid={uid!}
+                members={members}
+                accessRequests={accessRequests}
+                onApproveRequest={(req, role) => {
+                  const defaultCode =
+                    req.email.split('@')[0]?.toUpperCase().slice(0, 20) || 'USER';
+                  setConfirmConfig({
+                    title: 'Approve Access Request',
+                    headerVariant: 'emerald',
+                    message: `Grant ${role.toUpperCase()} access to ${req.email}?`,
+                    details: [
+                      ['Name', req.fullName],
+                      ['Email', req.email],
+                      ['Operator ID', defaultCode],
+                    ],
+                    onConfirm: async () => {
+                      await approveAccessRequest(req, role, defaultCode);
+                      showToast(`Approved ${req.fullName}`);
+                    },
+                  });
+                }}
+                onRejectRequest={(req) => {
+                  setConfirmConfig({
+                    title: 'Decline Access Request',
+                    headerVariant: 'rose',
+                    message: `Decline warehouse access for ${req.email}?`,
+                    onConfirm: async () => {
+                      await rejectAccessRequest(req.uid);
+                      showToast('Request declined');
+                    },
+                  });
+                }}
+                onToggleRole={(m) => {
+                  const nextRole: Role = m.role === 'admin' ? 'user' : 'admin';
+                  setConfirmConfig({
+                    title: 'Change Member Role',
+                    headerVariant: 'indigo',
+                    message: `Switch ${m.fullName} to ${nextRole.toUpperCase()}?`,
+                    onConfirm: async () => {
+                      await updateMemberRoleOrStatus(m, { role: nextRole });
+                      showToast(`Updated role to ${nextRole}`);
+                    },
+                  });
+                }}
+                onToggleActive={(m) => {
+                  const nextActive = !m.active;
+                  setConfirmConfig({
+                    title: nextActive ? 'Activate Member' : 'Suspend Member',
+                    headerVariant: nextActive ? 'emerald' : 'amber',
+                    message: `${nextActive ? 'Restore' : 'Suspend'} warehouse access for ${m.fullName}?`,
+                    onConfirm: async () => {
+                      await updateMemberRoleOrStatus(m, { active: nextActive });
+                      showToast(nextActive ? 'Member activated' : 'Member suspended');
+                    },
+                  });
+                }}
+                onRemoveMember={(m) => {
+                  setConfirmConfig({
+                    title: 'Remove Member',
+                    headerVariant: 'rose',
+                    message: `Remove ${m.fullName} (${m.email}) from the warehouse team?`,
+                    onConfirm: async () => {
+                      await removeWarehouseMember(m.uid);
+                      showToast('Member removed');
+                    },
+                  });
+                }}
               />
             )}
           </>
         )}
       </main>
 
-      {/* Modals */}
-      <ConfirmModal config={confirmConfig} onClose={() => setConfirmConfig(null)} />
-
-      <CreateAdminModal
-        open={createAdminOpen}
-        initialAdminId={initialAdminId}
-        onSave={handleSaveAdminSetup}
-      />
-
-      <ResetPasswordModal
-        open={resetModalOpen}
-        hasAdminAccount={Boolean(appState.adminAccount?.password)}
-        expectedPassword={expectedResetPassword}
-        onClose={() => setResetModalOpen(false)}
-        onVerified={handleResetVerified}
+      <ConfirmModal
+        config={confirmConfig}
+        onClose={() => setConfirmConfig(null)}
+        onError={(err) => setAsyncError(err)}
       />
 
       <StockEntryModal
         open={stockModalOpen}
         editingItem={editingStockItem}
         presetLocation={stockModalPresetLoc}
-        locations={appState.locations}
-        arrivalTransit={appState.arrivalTransit}
-        liveStock={appState.liveStock}
+        locations={locationCodes}
+        arrivalTransit={arrivalTransit}
+        liveStock={liveStock}
         onClose={() => setStockModalOpen(false)}
         onSubmitEntry={handleStockEntrySubmit}
       />

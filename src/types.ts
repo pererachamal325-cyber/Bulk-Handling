@@ -4,16 +4,25 @@ export type AdminTab = 'uploads' | 'reports' | 'adminstock' | 'users';
 export type TransactionType = 'INBOUND' | 'OUTBOUND';
 export type ReportFilter = 'ALL' | 'INBOUND' | 'OUTBOUND';
 
-export interface AdminAccount {
-  username: string;
+export interface WarehouseMember {
+  uid: string;
+  email: string;
   fullName: string;
-  password: string;
+  operatorCode: string;
+  role: Role;
+  active: boolean;
 }
 
-export interface UserAccount {
-  username: string;
+export interface AccessRequest {
+  uid: string;
+  email: string;
   fullName: string;
-  password: string;
+  status: 'pending' | 'approved' | 'rejected';
+}
+
+export interface WarehouseLocationDoc {
+  id: string;
+  code: string;
 }
 
 export interface ArrivalItem {
@@ -23,6 +32,7 @@ export interface ArrivalItem {
   wdr: string;
   expireDate: string;
   quantity: number;
+  createdByUid?: string;
 }
 
 export interface LiveStockItem {
@@ -33,6 +43,7 @@ export interface LiveStockItem {
   expireDate: string;
   quantity: number;
   location: string;
+  updatedByUid?: string;
 }
 
 export interface TransactionRecord {
@@ -45,20 +56,13 @@ export interface TransactionRecord {
   location: string;
   type: TransactionType;
   userId: string;
+  createdByUid?: string;
   timestamp: string;
 }
 
-export interface AppState {
-  adminAccount: AdminAccount | null;
-  adminPassword: string;
-  users: UserAccount[];
-  locations: string[];
-  arrivalTransit: ArrivalItem[];
-  liveStock: LiveStockItem[];
-  transactions: TransactionRecord[];
-}
-
 export interface Session {
+  uid: string;
+  email: string;
   role: Role;
   userId: string;
   fullName: string;
@@ -69,7 +73,7 @@ export interface ConfirmDialogConfig {
   headerVariant?: 'indigo' | 'emerald' | 'amber' | 'rose';
   message: string;
   details?: Array<[string, string | number]>;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
 }
 
 export interface ToastItem {
