@@ -1,0 +1,6 @@
+{
+  "name": "Bulk Handling",
+  "description": "FEFO warehouse inventory management system with Inbound, Outbound, Live Stock tracking, CSV imports, and role-based Admin and User workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
